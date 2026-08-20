@@ -56,14 +56,16 @@ def dashboard(user: AuthUser, db: Db):
     tasks = db.scalars(select(FollowUpTask).join(Company).where(Company.workspace_id == user.workspace_id, FollowUpTask.status == "pending")).all()
     today_tasks = sum(1 for task in tasks if task.scheduled_at.date() == today)
     crm_rows = db.execute(select(Company.crm_status, func.count()).where(Company.workspace_id == user.workspace_id, Company.archived.is_(False)).group_by(Company.crm_status)).all()
-    candidates = db.scalars(select(LeadCandidate).where(LeadCandidate.workspace_id == user.workspace_id)).all()
+    candidates = db.scalars(select(LeadCandidate).where(
+        LeadCandidate.workspace_id == user.workspace_id, LeadCandidate.source_type != "mock")).all()
     funnel = {
         "discovered_today": sum(1 for x in candidates if x.created_at.date() == today),
         "pending_research": sum(1 for x in candidates if x.research_status in {"pending", "running"}),
-        "qualified": sum(1 for x in candidates if x.status == "qualified"),
-        "high_value": sum(1 for x in candidates if (x.overall_score or 0) >= 80),
-        "imported": sum(1 for x in candidates if x.status == "imported"),
-        "researched": sum(1 for x in candidates if x.research_status == "completed"),
+        "qualified": sum(1 for x in candidates if x.status == "qualified" and x.researched_at and x.researched_at.date() == today),
+        "high_value": sum(1 for x in candidates if (x.overall_score or 0) >= 80 and x.researched_at and x.researched_at.date() == today),
+        "imported": sum(1 for x in candidates if x.status == "imported" and x.imported_at and x.imported_at.date() == today),
+        "researched": sum(1 for x in candidates if x.research_status == "completed" and x.researched_at and x.researched_at.date() == today),
+        "research_failed": sum(1 for x in candidates if x.status == "error" and x.updated_at.date() == today),
     }
     return {"company_total": total, "pending_analysis": pending_analysis, "high_score": high_score,
             "pending_drafts": pending_drafts, "today_follow_ups": today_tasks,

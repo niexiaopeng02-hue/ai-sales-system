@@ -56,13 +56,32 @@ docker compose ps
 | `JWT_SECRET` | JWT 签名密钥，生产必须随机生成 |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 种子管理员，密码不得硬编码到代码 |
 | `LLM_PROVIDER` | `mock`（默认）或 `openai` |
+| `AI_PROVIDER` | 官网结构化研究的 AI Provider；默认沿用 `LLM_PROVIDER` |
 | `OPENAI_API_KEY` | 仅真实 Provider 使用 |
 | `OPENAI_MODEL` | 模型名统一配置，默认 `gpt-5.6-luna` |
 | `MAX_UPLOAD_MB` | CSV/XLSX 上传上限 |
+| `LEAD_DISCOVERY_PROVIDER` | 真实发现 Provider，当前为 `brave` |
+| `SEARCH_API_KEY` / `SEARCH_API_ENDPOINT` | Brave Search API Key 与 Web Search endpoint |
+| `WEBSITE_*` | 官网抓取超时、页面数、响应体、字符、重试和重定向上限 |
+| `LEAD_DISCOVERY_DAILY_LIMIT` | 单 Campaign 每日新增候选保护上限 |
 
 ### Mock AI 与真实 OpenAI
 
 开发和 CI 使用 `LLM_PROVIDER=mock`，无需网络即可完整演示。要进行真实 API 验证，将本地 `.env.runtime` 改为 `LLM_PROVIDER=openai`；密钥保存在 `.env`。真实 Provider 使用 OpenAI Responses API 的 Pydantic 结构化输出，结果再次校验后才写库。
+
+### Real Lead Discovery
+
+真实发现使用 [Brave Search API](https://api-dashboard.search.brave.com/app/documentation)，通过 `X-Subscription-Token` 调用 Web Search endpoint。将 `SEARCH_API_KEY` 仅写入已忽略的 `.env`，Campaign 的数据源选择 `search`；没有 Key 时任务会明确失败，不会退回 Mock 或伪造企业。查询由目标行业、地区、关键词、排除词和目标市场组合生成，并先过滤百科、工商查询、平台店铺、新闻、招聘、社交和聚合目录，只保留独立企业官网候选。
+
+### Website Research 与安全限制
+
+Crawler 只访问已确认官网的同一域名：首页后按优先级选择 About、Products、Solutions、Applications、Cases、FAQ、Download、Contact 和 Support。默认最多 10 页，单响应 2MB、单页 20,000 字符、整站 80,000 字符、请求 10 秒、重试 2 次、重定向 5 次。每次请求、DNS 解析和重定向都会拒绝 localhost、回环、内网、链路本地、保留地址及非 HTTP(S) URL；遵守 robots.txt，遇到 401/403/429、验证码或挑战只记录失败，不绕过。
+
+HTML 会先移除脚本、样式、导航和页脚，再保存清理后的标题、摘要、正文、链接、页面类型和来源。只提取官网公开的通用商务邮箱、固定电话、Contact 页面和表单 URL；不收集私人邮箱、个人手机号、微信或 QQ，更不会使用这些信息执行外联。Mock/OpenAI Research 都输出严格结构化 Schema，true 信号必须绑定来源 URL 和证据文本，证据不足会降分或进入人工复核。
+
+### Scheduling
+
+Campaign 支持手动、每日和每周调度，时间按 `Asia/Shanghai` 解释并以 UTC 写库。Celery Beat 每分钟检查到期的 active Campaign，复用现有 Job/Worker 分派，阻止同一 Campaign 并发重复运行；暂停会清除下次运行时间，恢复后重新计算。Mock 数据不计入真实 Dashboard 漏斗。
 
 ## 本地非 Docker 开发
 
@@ -121,12 +140,12 @@ docs                   架构、数据库、API、扩展和合规文档
 
 ## 当前限制与扩展
 
-- “AI 获客”使用独立 Campaign/Candidate 候选池，Mock 模式可完整演示发现、有限官网研究、证据化五维评分、产品匹配、去重和人工导入 CRM。候选不会自动进入正式企业表。
-- `search`、`directory`、`custom` Discovery Provider 仅保留扩展入口；未配置正式来源时会明确失败，不伪造外部搜索结果。
+- “AI 获客”使用独立 Campaign/Candidate 候选池，Mock 模式与 Brave Search 模式均复用证据化五维评分、产品匹配、去重和人工导入 CRM。候选不会自动进入正式企业表。
+- `directory`、`custom` Discovery Provider 仍仅保留扩展入口；未配置正式来源时会明确失败，不伪造外部搜索结果。
 - 邮件发送、企业搜索、网站采集和外部 CRM 同步仅定义接口，适配器会明确报“尚未启用”。
 - 不实现个人联系方式爬取、验证码绕过、LinkedIn/微信自动群发或购买邮箱名单。
 - MVP 为单工作空间用户登录，已有工作空间字段隔离；完整邀请、RBAC、SaaS 计费留待后续。
 - 生产需要更换 JWT 密钥、管理员密码，配置 HTTPS、备份、速率限制和可观测性告警。
-- `npm audit` 对 React Router 7.12–8.2 的 RSC/Server Action 模式报告高危 CSRF 公告；本项目使用纯客户端 `BrowserRouter`，未启用受影响模式，并固定到当前稳定版 7.18.2。升级到公告修复版后应及时更新锁文件。
+- 当前 `npm audit --omit=dev` 为 0 个漏洞；本项目使用纯客户端 `BrowserRouter`，未启用 RSC/Server Action 模式。后续依赖更新仍应先复核公告适用范围，避免为未启用模式盲目降级。
 
 接入新能力时实现 `CompanySearchProvider`、`CrawlerProvider`、`CRMProvider` 或 `EmailSender`，由组合根注入；业务代码不得直接依赖供应商 SDK。真实发送仍必须遵循“草稿 → 合规检查 → 人工审批 → 发送 → 审计”，且发送前再次检查禁止联系名单。详见 [扩展指南](docs/extension-guide.md) 和 [合规边界](docs/compliance.md)。

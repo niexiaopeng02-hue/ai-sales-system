@@ -1,21 +1,17 @@
 import re
-from urllib.parse import urlparse
 
 from sqlalchemy import select
 
 from app.db.models import Company, LeadCandidate
 from app.services.common import normalize_company_name
+from app.services.lead_discovery.url_utils import normalized_domain
 
 
 LEGAL_SUFFIXES = ("股份有限公司", "有限责任公司", "有限公司", "集团")
 
 
 def normalize_domain(url: str | None) -> str | None:
-    if not url:
-        return None
-    value = url if "://" in url else f"https://{url}"
-    host = (urlparse(value).hostname or "").lower().removeprefix("www.")
-    return host or None
+    return normalized_domain(url)
 
 
 def company_stem(name: str) -> str:

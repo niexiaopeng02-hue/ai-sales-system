@@ -12,8 +12,23 @@ class Settings(BaseSettings):
     admin_password: str
     admin_workspace: str = "AI销售演示空间"
     llm_provider: str = "mock"
+    ai_provider: str | None = None
     openai_api_key: str | None = None
     openai_model: str = "gpt-5.6-luna"
+    lead_discovery_provider: str = "brave"
+    search_api_key: str | None = None
+    search_api_endpoint: str = "https://api.search.brave.com/res/v1/web/search"
+    lead_discovery_daily_limit: int = 30
+    lead_discovery_max_queries: int = 5
+    lead_discovery_max_candidates: int = 30
+    website_fetch_timeout: float = 10
+    website_max_pages: int = 10
+    website_max_response_bytes: int = 2 * 1024 * 1024
+    website_max_page_chars: int = 20_000
+    website_max_chars: int = 80_000
+    website_max_retries: int = 2
+    website_max_redirects: int = 5
+    website_user_agent: str = "AI Sales Research Bot/1.0 (public company website research; no outreach)"
     frontend_origin: str = "http://localhost:5173"
     max_upload_mb: int = 5
     model_config = SettingsConfigDict(env_file=("../.env.runtime", "../.env", ".env.runtime", ".env"), extra="ignore")

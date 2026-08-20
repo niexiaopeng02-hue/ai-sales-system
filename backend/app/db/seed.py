@@ -46,11 +46,22 @@ def ensure_discovery_templates(db, workspace_id):
                                          excluded_keywords=[], min_score=65, daily_limit=20,
                                          source_mode="mock", **template))
 
+
+def ensure_discovery_offers(db, workspace_id):
+    exists = db.scalar(select(Offer).where(Offer.workspace_id == workspace_id,
+                                           Offer.name == "AI外贸销售自动化系统"))
+    if not exists:
+        db.add(Offer(workspace_id=workspace_id, name="AI外贸销售自动化系统", target_industry="外贸制造",
+                     description="将公开询盘、AI客户分析、报价辅助、邮件草稿、客户跟进、CRM流程与企业知识库结构化；不自动发送。",
+                     pain_points_json=["询盘信息分散", "报价与跟进依赖人工"],
+                     selling_points_json=["证据化客户分析", "人工审批草稿", "CRM流程审计"], status="active"))
+
 def seed():
     with SessionLocal() as db:
         existing_user = db.scalar(select(User).where(User.email == settings.admin_email.lower()))
         if existing_user:
-            ensure_discovery_templates(db, existing_user.workspace_id); db.commit(); return
+            ensure_discovery_templates(db, existing_user.workspace_id)
+            ensure_discovery_offers(db, existing_user.workspace_id); db.commit(); return
         workspace = Workspace(name=settings.admin_workspace); db.add(workspace); db.flush()
         user = User(workspace_id=workspace.id, email=settings.admin_email.lower(), password_hash=hash_password(settings.admin_password), role="admin"); db.add(user); db.flush()
         offers = []
@@ -67,6 +78,7 @@ def seed():
             db.add(FollowUpTask(company_id=company.id, action_type="call", title="演示跟进任务", description="确认当前业务流程", scheduled_at=datetime.now(timezone.utc)+timedelta(days=idx), status="pending", assigned_to=user.id))
         db.add(SuppressionEntry(workspace_id=workspace.id, contact_type="email", contact_value="blocked@example.invalid", reason="演示：已明确要求停止联系"))
         ensure_discovery_templates(db, workspace.id)
+        ensure_discovery_offers(db, workspace.id)
         db.commit()
 
 if __name__ == "__main__": seed()

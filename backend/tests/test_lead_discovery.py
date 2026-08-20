@@ -48,7 +48,9 @@ def test_mock_pipeline_candidate_states_and_safe_import(client, auth):
     queued = client.post(f"/lead-discovery/campaigns/{campaign['id']}/run", headers=auth)
     assert queued.status_code == 202 and queued.json()["status"] == "queued"
     output = run_job(queued.json()["id"])
-    assert output == {"found_count": 10, "qualified_count": 7, "duplicate_count": 1, "error_count": 1}
+    assert output["found_count"] == 10 and output["qualified_count"] == 7
+    assert output["duplicate_count"] == 1 and output["error_count"] == 1
+    assert output["researched_count"] == 8 and output["search_queries"] == ["mock campaign"]
     assert client.get(f"/jobs/{queued.json()['id']}", headers=auth).json()["status"] == "completed"
 
     candidates = client.get("/lead-discovery/candidates?page_size=100", headers=auth).json()["items"]

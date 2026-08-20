@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
 from app.api.router import page_result, queue_job
-from app.db.models import (Company, CompanyAnalysis, CompanySource, LeadCandidate,
+from app.db.models import (Company, CompanyAnalysis, CompanySource, Job, LeadCandidate,
                            LeadDiscoveryCampaign, User)
 from app.db.session import get_db
 from app.schemas import (LeadCandidateBulkImport, LeadDiscoveryCampaignIn,
@@ -19,6 +19,7 @@ from app.services.lead_discovery.deduplication import detect_duplicate
 from app.services.lead_discovery.product_matching import match_product
 from app.services.lead_discovery.qualification import qualify_candidate
 from app.services.lead_discovery.scoring import score_candidate
+from app.services.lead_discovery.scheduler import next_run_for
 
 router = APIRouter(prefix="/lead-discovery", tags=["lead-discovery"])
 Db = Annotated[Session, Depends(get_db)]
@@ -56,6 +57,9 @@ def campaign_view(db, item):
     data["candidate_count"] = sum(counts.values())
     data["qualified_count"] = counts.get("qualified", 0)
     data["status_counts"] = counts
+    latest = db.scalar(select(Job).where(Job.entity_type == "lead_discovery_campaign",
+        Job.entity_id == item.id).order_by(Job.created_at.desc()))
+    data["latest_run"] = as_dict(latest) if latest else None
     return data
 
 
@@ -70,7 +74,8 @@ def list_campaigns(user: AuthUser, db: Db):
 @router.post("/campaigns", status_code=201)
 def create_campaign(payload: LeadDiscoveryCampaignIn, user: AuthUser, db: Db):
     item = LeadDiscoveryCampaign(workspace_id=user.workspace_id, **payload.model_dump())
-    db.add(item); db.flush(); audit(db, user, "lead_discovery.campaign_created", "lead_discovery_campaign", item.id)
+    db.add(item); db.flush(); item.next_run_at = next_run_for(item) if item.status == "active" else None
+    audit(db, user, "lead_discovery.campaign_created", "lead_discovery_campaign", item.id)
     db.commit(); return campaign_view(db, item)
 
 
@@ -85,17 +90,31 @@ def update_campaign(campaign_id: str, payload: LeadDiscoveryCampaignPatch, user:
     changes = payload.model_dump(exclude_unset=True)
     for key, value in changes.items():
         setattr(item, key, value)
+    try:
+        if item.schedule_enabled and item.schedule_frequency == "manual":
+            raise ValueError("启用调度时必须选择 daily 或 weekly")
+        if item.schedule_enabled and not item.schedule_time:
+            raise ValueError("启用调度时必须设置 schedule_time")
+        if item.schedule_enabled and item.schedule_frequency == "weekly" and item.schedule_weekday is None:
+            raise ValueError("每周调度必须设置 schedule_weekday")
+        item.next_run_at = next_run_for(item) if item.status == "active" else None
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
     audit(db, user, "lead_discovery.campaign_updated", "lead_discovery_campaign", item.id, changes)
     db.commit(); return campaign_view(db, item)
 
 
 @router.post("/campaigns/{campaign_id}/run", status_code=202)
-def run_campaign(campaign_id: str, user: AuthUser, db: Db):
+def run_campaign(campaign_id: str, user: AuthUser, db: Db, force_refresh: bool = False):
     item = campaign_or_404(db, user, campaign_id)
     if item.status in {"paused", "completed"}:
         raise HTTPException(409, "暂停或已完成的任务不能运行，请先修改状态")
+    running = db.scalar(select(Job.id).where(Job.entity_type == "lead_discovery_campaign",
+        Job.entity_id == item.id, Job.status.in_(["queued", "running"])))
+    if running:
+        raise HTTPException(409, "该获客任务已有运行中的作业")
     job, created = queue_job(db, user, "lead_discovery", "lead_discovery_campaign", item.id,
-                             {"campaign_id": item.id}, None)
+                             {"campaign_id": item.id, "force_refresh": force_refresh, "scheduled": False}, None)
     return {**as_dict(job), "created": created}
 
 
@@ -124,13 +143,14 @@ def get_candidate(candidate_id: str, user: AuthUser, db: Db):
 
 
 @router.post("/candidates/{candidate_id}/research")
-def research(candidate_id: str, user: AuthUser, db: Db):
+def research(candidate_id: str, user: AuthUser, db: Db, force_refresh: bool = False):
     item = candidate_or_404(db, user, candidate_id, lock=True)
     campaign = campaign_or_404(db, user, item.campaign_id)
     try:
-        qualify_candidate(db, item, campaign)
+        qualify_candidate(db, item, campaign, force_refresh=force_refresh)
     except Exception as exc:
-        item.status = "error"; item.research_status = "failed"; item.risk_reason = str(exc)[:1000]
+        item.status = "error"; item.research_status = "error"; item.risk_reason = str(exc)[:1000]
+        item.error_type = getattr(exc, "error_type", exc.__class__.__name__); item.error_message = str(exc)[:2000]
         db.commit(); raise HTTPException(422, str(exc)) from exc
     audit(db, user, "lead_discovery.candidate_researched", "lead_candidate", item.id)
     db.commit(); return as_dict(item)
@@ -180,7 +200,9 @@ def import_one(db, user, candidate_id):
         db.rollback(); raise HTTPException(409, "正式企业表已存在重复记录") from exc
     campaign = campaign_or_404(db, user, item.campaign_id)
     snapshot = {"candidate_id": item.id, "campaign_id": campaign.id, "campaign_name": campaign.name,
-                "score_details": item.score_details, "signals": item.signals_json}
+                "score_details": item.score_details, "signals": item.signals_json,
+                "source_metadata": item.source_metadata, "research": item.research_data,
+                "pages": item.pages_json, "contacts": item.contacts_json}
     db.add(CompanySource(company_id=company.id, source_type="lead_discovery", source_url=item.source_url,
                          raw_content=json.dumps({**snapshot, "summary": item.website_summary}, ensure_ascii=False)))
     db.add(CompanyAnalysis(

@@ -73,6 +73,19 @@ class LeadDiscoveryCampaignIn(BaseModel):
     min_score: int = Field(default=65, ge=0, le=100)
     daily_limit: int = Field(default=20, ge=1, le=100)
     source_mode: Literal["mock", "search", "directory", "custom"] = "mock"
+    max_search_queries: int = Field(default=5, ge=1, le=20)
+    max_candidates: int = Field(default=30, ge=1, le=100)
+    max_research_pages: int = Field(default=10, ge=1, le=12)
+    schedule_enabled: bool = False
+    schedule_frequency: Literal["manual", "daily", "weekly"] = "manual"
+    schedule_time: str | None = None
+    schedule_weekday: int | None = Field(default=None, ge=0, le=6)
+
+    @model_validator(mode="after")
+    def valid_schedule(self):
+        _validate_discovery_schedule(self.schedule_enabled, self.schedule_frequency,
+                                     self.schedule_time, self.schedule_weekday)
+        return self
 
 class LeadDiscoveryCampaignPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=250)
@@ -85,6 +98,29 @@ class LeadDiscoveryCampaignPatch(BaseModel):
     min_score: int | None = Field(default=None, ge=0, le=100)
     daily_limit: int | None = Field(default=None, ge=1, le=100)
     source_mode: Literal["mock", "search", "directory", "custom"] | None = None
+    max_search_queries: int | None = Field(default=None, ge=1, le=20)
+    max_candidates: int | None = Field(default=None, ge=1, le=100)
+    max_research_pages: int | None = Field(default=None, ge=1, le=12)
+    schedule_enabled: bool | None = None
+    schedule_frequency: Literal["manual", "daily", "weekly"] | None = None
+    schedule_time: str | None = None
+    schedule_weekday: int | None = Field(default=None, ge=0, le=6)
+
+
+def _validate_discovery_schedule(enabled, frequency, time_value, weekday):
+    if enabled and frequency == "manual":
+        raise ValueError("启用调度时必须选择 daily 或 weekly")
+    if enabled and (not time_value or len(time_value) != 5 or time_value[2] != ":"):
+        raise ValueError("启用调度时 schedule_time 必须为 HH:MM")
+    if time_value:
+        try:
+            hour, minute = map(int, time_value.split(":"))
+        except ValueError as exc:
+            raise ValueError("schedule_time 必须为 HH:MM") from exc
+        if not 0 <= hour <= 23 or not 0 <= minute <= 59:
+            raise ValueError("schedule_time 必须为有效时间")
+    if enabled and frequency == "weekly" and weekday is None:
+        raise ValueError("每周调度必须指定 schedule_weekday")
 
 class LeadCandidateBulkImport(BaseModel):
     candidate_ids: list[str] = Field(min_length=1, max_length=100)

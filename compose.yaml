@@ -45,6 +45,15 @@ services:
     depends_on:
       backend: {condition: service_healthy}
     command: celery -A app.workers.celery_app worker --loglevel=INFO --concurrency=2
+  beat:
+    build: ./backend
+    env_file: [.env.runtime, .env]
+    environment:
+      DATABASE_URL: postgresql+psycopg://ai_sales:ai_sales@postgres:5432/ai_sales
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      backend: {condition: service_healthy}
+    command: celery -A app.workers.celery_app beat --loglevel=INFO --schedule=/tmp/celerybeat-schedule
   frontend:
     build:
       context: ./frontend

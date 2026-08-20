@@ -44,13 +44,13 @@ def run_job(job_id: str):
                 db.add(record); db.flush(); output = {"draft_id": record.id, **result.model_dump()}; action = "sales_draft.generated"
             elif job.job_type == "lead_discovery":
                 from app.services.lead_discovery.qualification import execute_campaign_run
-                output = execute_campaign_run(db, job.input_json["campaign_id"])
+                output = execute_campaign_run(db, job.input_json["campaign_id"], job.input_json.get("force_refresh", False))
                 action = "lead_discovery.completed"
             else: raise RuntimeError(f"不支持的任务类型：{job.job_type}")
             duration = int((time.perf_counter() - started) * 1000)
-            model = provider.model if provider else "mock-discovery-v1"
+            model = provider.model if provider else "lead-discovery-v2"
             prompt_version = ("analysis-v1" if job.job_type == "company_analysis" else
-                              "sales-content-v1" if job.job_type == "sales_draft" else "lead-discovery-v1")
+                              "sales-content-v1" if job.job_type == "sales_draft" else "lead-discovery-v2")
             db.add(AICall(workspace_id=job.workspace_id, model=model, prompt_version=prompt_version,
                           operation=job.job_type, input_summary={"entity_id": job.entity_id},
                           result_json=output, duration_ms=duration, status="succeeded"))
@@ -76,3 +76,13 @@ def execute_job(self, job_id: str):
                 if job and job.status == "failed": job.status = "queued"; db.commit()
             raise self.retry(exc=exc)
         raise
+
+
+@celery_app.task(name="dispatch_due_lead_campaigns")
+def dispatch_due_lead_campaigns():
+    from app.services.lead_discovery.scheduler import queue_due_campaigns
+    with SessionLocal() as db:
+        job_ids = queue_due_campaigns(db); db.commit()
+    for job_id in job_ids:
+        execute_job.delay(job_id)
+    return {"queued": len(job_ids)}
