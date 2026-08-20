@@ -10,13 +10,14 @@ from app.api.deps import current_user
 from app.core.config import settings
 from app.core.security import create_token, verify_password
 from app.db.models import (AuditLog, Campaign, CampaignLead, Company, CompanyAnalysis, CompanySource,
-    ConsentRecord, Contact, ContactPoint, FollowUpTask, Interaction, Job, LeadCandidate, Offer, SalesDraft,
-    SuppressionEntry, User, Workspace)
+    ConsentRecord, Contact, ContactPoint, FollowUpTask, Interaction, Job, LeadCandidate, Offer,
+    OutreachMessage, ReplyIntent, SalesDraft, SuppressionEntry, User, Workspace)
 from app.db.session import get_db
 from app.schemas import (AnalysisRequest, CampaignIn, CampaignLeadIn, CompanyIn, CompanyPatch, ConsentIn,
     ContactIn, ContactPointIn, DecisionRequest, DraftEdit, DraftRequest, FollowUpIn, FollowUpPatch,
-    InteractionIn, LoginRequest, OfferIn, SuppressionIn, TokenResponse, UserOut)
+    InteractionIn, LoginRequest, OfferIn, OutreachSendIn, SuppressionIn, TokenResponse, UserOut)
 from app.services.common import as_dict, audit, normalize_company_name, workspace_company
+from app.services.outreach.service import send_approved_draft
 
 router = APIRouter()
 Db = Annotated[Session, Depends(get_db)]
@@ -67,9 +68,17 @@ def dashboard(user: AuthUser, db: Db):
         "researched": sum(1 for x in candidates if x.research_status == "completed" and x.researched_at and x.researched_at.date() == today),
         "research_failed": sum(1 for x in candidates if x.status == "error" and x.updated_at.date() == today),
     }
+    messages = db.scalars(select(OutreachMessage).where(OutreachMessage.workspace_id == user.workspace_id)).all()
+    today_messages = [x for x in messages if ((x.sent_at or x.received_at or x.created_at).date() == today)]
+    inbound_ids = [x.id for x in today_messages if x.direction == "inbound"]
+    intents = db.scalars(select(ReplyIntent).where(ReplyIntent.message_id.in_(inbound_ids))).all() if inbound_ids else []
+    outreach = {"sent": sum(1 for x in today_messages if x.direction == "outbound" and x.status == "sent"),
+        "replies": len(inbound_ids), "positive_replies": sum(1 for x in intents if x.intent in {"interested", "pricing", "need_more_info"}),
+        "pending_approval": db.scalar(select(func.count()).select_from(SalesDraft).join(Company).where(
+            Company.workspace_id == user.workspace_id, SalesDraft.outreach_campaign_id.is_not(None), SalesDraft.status == "draft")) or 0}
     return {"company_total": total, "pending_analysis": pending_analysis, "high_score": high_score,
             "pending_drafts": pending_drafts, "today_follow_ups": today_tasks,
-            "crm_counts": dict(crm_rows), "lead_discovery": funnel}
+            "crm_counts": dict(crm_rows), "lead_discovery": funnel, "outreach": outreach}
 
 @router.get("/companies")
 def list_companies(user: AuthUser, db: Db, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), keyword: str | None = None, industry: str | None = None, region: str | None = None, crm_status: str | None = None, min_score: int | None = Query(None, ge=0, le=100)):
@@ -279,10 +288,16 @@ def decide_draft(draft_id: str, payload: DecisionRequest, user: AuthUser, db: Db
     audit(db, user, f"sales_draft.{payload.decision}", "sales_draft", item.id); db.commit(); return as_dict(item)
 
 @router.post("/sales-drafts/{draft_id}/send")
-def disabled_send(draft_id: str, user: AuthUser, db: Db):
+def send_sales_draft(draft_id: str, payload: OutreachSendIn, user: AuthUser, db: Db):
     item = db.scalar(select(SalesDraft).join(Company).where(SalesDraft.id == draft_id, Company.workspace_id == user.workspace_id))
     if not item: raise HTTPException(404, "草稿不存在")
-    raise HTTPException(501, "邮件发送尚未启用：MVP 不会发送任何营销消息")
+    try:
+        message, created = send_approved_draft(db, item.id, payload.idempotency_key, user.id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, "邮件 Provider 发送失败") from exc
+    return {"message": as_dict(message), "created": created}
 
 @router.get("/campaigns")
 def list_campaigns(user: AuthUser, db: Db):

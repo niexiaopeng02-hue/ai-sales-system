@@ -9,11 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
 from app.api.router import page_result, queue_job
-from app.db.models import (Company, CompanyAnalysis, CompanySource, Job, LeadCandidate,
+from app.db.models import (Company, CompanyAnalysis, CompanySource, ContactPoint, Job, LeadCandidate,
                            LeadDiscoveryCampaign, User)
 from app.db.session import get_db
 from app.schemas import (LeadCandidateBulkImport, LeadDiscoveryCampaignIn,
-                         LeadDiscoveryCampaignPatch)
+                         LeadCandidateQualityIn, LeadDiscoveryCampaignPatch)
+from app.core.config import settings
 from app.services.common import as_dict, audit, normalize_company_name
 from app.services.lead_discovery.deduplication import detect_duplicate
 from app.services.lead_discovery.product_matching import match_product
@@ -60,6 +61,7 @@ def campaign_view(db, item):
     latest = db.scalar(select(Job).where(Job.entity_type == "lead_discovery_campaign",
         Job.entity_id == item.id).order_by(Job.created_at.desc()))
     data["latest_run"] = as_dict(latest) if latest else None
+    data["search_configured"] = bool(settings.search_api_key)
     return data
 
 
@@ -142,6 +144,16 @@ def get_candidate(candidate_id: str, user: AuthUser, db: Db):
     return as_dict(candidate_or_404(db, user, candidate_id))
 
 
+@router.patch("/candidates/{candidate_id}/quality")
+def update_candidate_quality(candidate_id: str, payload: LeadCandidateQualityIn, user: AuthUser, db: Db):
+    item = candidate_or_404(db, user, candidate_id, lock=True)
+    item.manual_quality = payload.manual_quality
+    item.manual_quality_note = payload.manual_quality_note
+    audit(db, user, "lead_discovery.candidate_quality_updated", "lead_candidate", item.id,
+          {"manual_quality": item.manual_quality})
+    db.commit(); return as_dict(item)
+
+
 @router.post("/candidates/{candidate_id}/research")
 def research(candidate_id: str, user: AuthUser, db: Db, force_refresh: bool = False):
     item = candidate_or_404(db, user, candidate_id, lock=True)
@@ -205,6 +217,13 @@ def import_one(db, user, candidate_id):
                 "pages": item.pages_json, "contacts": item.contacts_json}
     db.add(CompanySource(company_id=company.id, source_type="lead_discovery", source_url=item.source_url,
                          raw_content=json.dumps({**snapshot, "summary": item.website_summary}, ensure_ascii=False)))
+    for contact in item.contacts_json or []:
+        if contact.get("type") not in {"email", "phone"} or not contact.get("value"):
+            continue
+        db.add(ContactPoint(company_id=company.id, type=contact["type"], value=contact["value"],
+            is_public_business=True, source_url=contact.get("source_url"),
+            verification_status="verified" if contact.get("source_url") else "unverified",
+            consent_status="unknown"))
     db.add(CompanyAnalysis(
         company_id=company.id, model="lead-discovery-v1", prompt_version="lead-score-v1",
         score=item.overall_score, recommended_offer_id=item.recommended_product_id,

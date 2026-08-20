@@ -27,6 +27,7 @@ class Company(Base, IdMixin, TimestampMixin):
     website: Mapped[str | None] = mapped_column(String(500), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     crm_status: Mapped[str] = mapped_column(String(30), default="prospect", index=True)
+    contact_status: Mapped[str] = mapped_column(String(30), default="unknown", index=True)
     owner_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
 
@@ -86,6 +87,7 @@ class LeadDiscoveryCampaign(Base, IdMixin, TimestampMixin):
     source_mode: Mapped[str] = mapped_column(String(30), default="mock")
     max_search_queries: Mapped[int] = mapped_column(Integer, default=5)
     max_candidates: Mapped[int] = mapped_column(Integer, default=30)
+    max_research_candidates: Mapped[int] = mapped_column(Integer, default=20)
     max_research_pages: Mapped[int] = mapped_column(Integer, default=10)
     schedule_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     schedule_frequency: Mapped[str] = mapped_column(String(20), default="manual")
@@ -146,6 +148,8 @@ class LeadCandidate(Base, IdMixin, TimestampMixin):
     researched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     imported_company_id: Mapped[str | None] = mapped_column(ForeignKey("companies.id"), nullable=True)
     imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    manual_quality: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    manual_quality_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 class CompanyAnalysis(Base, IdMixin):
     __tablename__ = "company_analyses"
@@ -199,6 +203,9 @@ class SalesDraft(Base, IdMixin, TimestampMixin):
     status: Mapped[str] = mapped_column(String(30), default="draft")
     approved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outreach_campaign_id: Mapped[str | None] = mapped_column(ForeignKey("outreach_campaigns.id"), nullable=True, index=True)
+    follow_up_sequence_id: Mapped[str | None] = mapped_column(ForeignKey("follow_up_sequences.id"), nullable=True, index=True)
+    follow_up_step: Mapped[int] = mapped_column(Integer, default=0)
 
 class Interaction(Base, IdMixin):
     __tablename__ = "interactions"
@@ -243,6 +250,92 @@ class SuppressionEntry(Base, IdMixin):
     contact_type: Mapped[str] = mapped_column(String(30))
     contact_value: Mapped[str] = mapped_column(String(500))
     reason: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+class EmailAccount(Base, IdMixin, TimestampMixin):
+    __tablename__ = "email_accounts"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    email_address: Mapped[str] = mapped_column(String(320))
+    display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    smtp_host: Mapped[str] = mapped_column(String(300))
+    smtp_port: Mapped[int] = mapped_column(Integer, default=587)
+    smtp_username: Mapped[str] = mapped_column(String(320))
+    smtp_password_env_key: Mapped[str] = mapped_column(String(200))
+    smtp_use_tls: Mapped[bool] = mapped_column(Boolean, default=True)
+    imap_host: Mapped[str] = mapped_column(String(300))
+    imap_port: Mapped[int] = mapped_column(Integer, default=993)
+    imap_username: Mapped[str] = mapped_column(String(320))
+    imap_password_env_key: Mapped[str] = mapped_column(String(200))
+    imap_use_ssl: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class OutreachCampaign(Base, IdMixin, TimestampMixin):
+    __tablename__ = "outreach_campaigns"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(250))
+    status: Mapped[str] = mapped_column(String(30), default="draft", index=True)
+    product_id: Mapped[str] = mapped_column(ForeignKey("offers.id"))
+    min_lead_score: Mapped[int] = mapped_column(Integer, default=80)
+    allowed_industries: Mapped[list] = mapped_column(JSON, default=list)
+    daily_send_limit: Mapped[int] = mapped_column(Integer, default=10)
+    followup_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    followup_days: Mapped[list] = mapped_column(JSON, default=lambda: [0, 3, 7, 14])
+    auto_approve_followups: Mapped[bool] = mapped_column(Boolean, default=False)
+    sender_account_id: Mapped[str] = mapped_column(ForeignKey("email_accounts.id"))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class FollowUpSequence(Base, IdMixin, TimestampMixin):
+    __tablename__ = "follow_up_sequences"
+    __table_args__ = (UniqueConstraint("campaign_id", "company_id", name="uq_outreach_campaign_company"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("outreach_campaigns.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    recipient_email: Mapped[str] = mapped_column(String(320), index=True)
+    domain: Mapped[str] = mapped_column(String(300), index=True)
+    status: Mapped[str] = mapped_column(String(30), default="awaiting_approval", index=True)
+    current_step: Mapped[int] = mapped_column(Integer, default=0)
+    next_follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    stop_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+class OutreachMessage(Base, IdMixin):
+    __tablename__ = "outreach_messages"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "idempotency_key", name="uq_outreach_message_idempotency"),
+        UniqueConstraint("direction", "draft_id", name="uq_outreach_message_draft_direction"),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("outreach_campaigns.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    draft_id: Mapped[str | None] = mapped_column(ForeignKey("sales_drafts.id"), nullable=True, index=True)
+    email_account_id: Mapped[str] = mapped_column(ForeignKey("email_accounts.id"), index=True)
+    sequence_id: Mapped[str | None] = mapped_column(ForeignKey("follow_up_sequences.id"), nullable=True, index=True)
+    direction: Mapped[str] = mapped_column(String(20), index=True)
+    subject: Mapped[str] = mapped_column(String(500))
+    body: Mapped[str] = mapped_column(Text)
+    recipient_email: Mapped[str] = mapped_column(String(320), index=True)
+    sender_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    provider_message_id: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    message_id: Mapped[str | None] = mapped_column(String(500), nullable=True, unique=True)
+    in_reply_to: Mapped[str | None] = mapped_column(String(500), nullable=True, index=True)
+    references: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), index=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(200))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+class ReplyIntent(Base, IdMixin):
+    __tablename__ = "reply_intents"
+    message_id: Mapped[str] = mapped_column(ForeignKey("outreach_messages.id", ondelete="CASCADE"), unique=True, index=True)
+    intent: Mapped[str] = mapped_column(String(40), index=True)
+    confidence: Mapped[float] = mapped_column(Float)
+    summary: Mapped[str] = mapped_column(Text)
+    recommended_next_action: Mapped[str] = mapped_column(Text)
+    needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 class Job(Base, IdMixin):

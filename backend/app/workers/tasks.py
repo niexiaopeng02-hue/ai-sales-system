@@ -86,3 +86,26 @@ def dispatch_due_lead_campaigns():
     for job_id in job_ids:
         execute_job.delay(job_id)
     return {"queued": len(job_ids)}
+
+
+@celery_app.task(name="prepare_outreach_followups")
+def prepare_outreach_followups():
+    from app.services.outreach.service import prepare_due_followups
+    with SessionLocal() as db:
+        return {"draft_ids": prepare_due_followups(db)}
+
+
+@celery_app.task(name="sync_outreach_inboxes")
+def sync_outreach_inboxes():
+    from app.db.models import EmailAccount
+    from app.services.outreach.service import sync_account
+    results = []
+    with SessionLocal() as db:
+        accounts = db.scalars(select(EmailAccount).where(EmailAccount.is_active.is_(True))).all()
+        for account in accounts:
+            try:
+                results.append({"account_id": account.id, **sync_account(db, account)})
+            except Exception as exc:
+                db.rollback()
+                results.append({"account_id": account.id, "error_type": exc.__class__.__name__})
+    return results

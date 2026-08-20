@@ -1,6 +1,6 @@
 # AI Sales System
 
-面向个人销售与小型团队的合规优先 AI 获客管理 MVP。系统管理企业、联系人、产品、营销活动、CRM 状态和跟进任务，并通过确定性后台任务调用 AI 生成企业分析和待人工审核的销售草稿。MVP **不会自动抓取个人联系方式，也不会发送营销邮件**。
+面向个人销售与小型团队的合规优先 AI 获客管理 MVP。系统管理企业、联系人、产品、营销活动、CRM 状态和跟进任务，并通过确定性后台任务调用 AI 生成企业分析和待人工审核的销售草稿。系统不会抓取或猜测个人联系方式；邮件外联默认必须经过人工批准，未批准内容绝不会发送。
 
 ## 架构与技术栈
 
@@ -64,6 +64,11 @@ docker compose ps
 | `SEARCH_API_KEY` / `SEARCH_API_ENDPOINT` | Brave Search API Key 与 Web Search endpoint |
 | `WEBSITE_*` | 官网抓取超时、页面数、响应体、字符、重试和重定向上限 |
 | `LEAD_DISCOVERY_DAILY_LIMIT` | 单 Campaign 每日新增候选保护上限 |
+| `OUTREACH_PROVIDER` | `mock`（开发/E2E 默认）或 `smtp`（真实发送） |
+| `OUTREACH_DAILY_LIMIT` / `OUTREACH_HOURLY_LIMIT` | 工作空间每日/每小时发送硬上限，默认 10/3 |
+| `OUTREACH_COMPANY_24H_LIMIT` | 同一企业 24 小时发送上限，默认 1 |
+| `OUTREACH_UNSUBSCRIBE_CN` / `OUTREACH_UNSUBSCRIBE_EN` | 邮件退订文案 |
+| `EMAIL_ACCOUNT_1_SMTP_PASSWORD` / `EMAIL_ACCOUNT_1_IMAP_PASSWORD` | 本机真实密码；数据库只保存变量名引用 |
 
 ### Mock AI 与真实 OpenAI
 
@@ -82,6 +87,26 @@ HTML 会先移除脚本、样式、导航和页脚，再保存清理后的标题
 ### Scheduling
 
 Campaign 支持手动、每日和每周调度，时间按 `Asia/Shanghai` 解释并以 UTC 写库。Celery Beat 每分钟检查到期的 active Campaign，复用现有 Job/Worker 分派，阻止同一 Campaign 并发重复运行；暂停会清除下次运行时间，恢复后重新计算。Mock 数据不计入真实 Dashboard 漏斗。
+
+### Outreach 与 Email Setup
+
+“外联”使用独立 `OutreachCampaign`，不会把发现 Campaign 与发送策略混在一起。Email Account 保存 SMTP/IMAP 主机、端口、用户名以及密码环境变量名，绝不保存密码本身。真实发送时将 `OUTREACH_PROVIDER=smtp`，把账户页面中填写的 `smtp_password_env_key` / `imap_password_env_key` 对应 Secret 只写入已忽略的 `.env.runtime`（或部署平台 Secret Manager），再重启 backend、worker 和 beat。API 响应不会返回 Secret 名称或值。
+
+### Approval Flow 与 Sending Limits
+
+首封和所有 Follow-up 都先生成 `SalesDraft`，只有 `approved` 状态可发送；`draft`、`rejected`、暂停 Campaign、停用账户、退订、无效邮箱和禁止联系状态均会在发送时再次被拒绝。发送请求使用幂等键，并以 Draft 唯一成功记录防止双击或 Worker 重试重复发送。默认硬限制为每日 10 封、每小时 3 封、同一企业 24 小时 1 封；Campaign 还可设置更低的每日限制。
+
+### Follow-up
+
+默认节奏是 Day 0、3、7、14。未回复时 Worker 只会准备一个新的待审批草稿，不会自动批准或直接发送。收到回复、退订、退信、do-not-contact、人工暂停 Campaign，或企业进入 interested/not_interested 后，当前序列会立即停止。每个域名和收件人同时只允许一个活跃序列。
+
+### Reply Sync 与 Reply Intent
+
+Beat 每 5 分钟触发一次 IMAP 同步。收件箱以只读方式打开，不删除、不移动邮件，通过 `Message-ID`、`In-Reply-To` 和 `References` 匹配出站历史。回复会保存为不可变 inbound 消息并分类为 interested、pricing、technical_question、need_more_info、later、not_interested、wrong_contact、unsubscribe、auto_reply、unknown 或 bounce。pricing、合同、付款、法律、交付承诺以及不确定技术/定制问题始终标记 `needs_human`；系统只生成回复草稿，不自动回复。
+
+### Unsubscribe 与 Safety
+
+每封邮件都附带可配置退订文案。收到 unsubscribe、stop、remove me、退订或不要再联系时，企业立即标记 unsubscribed、加入禁止联系记录并停止后续外联；可识别的退信会把邮箱标为 invalid 并停止序列。系统不购买名单、不猜邮箱、不抓取私人邮箱，也不实现隐藏追踪像素。真实 SMTP 冒烟只能使用自己的测试邮箱，严禁向陌生企业测试发送。
 
 ## 本地非 Docker 开发
 
@@ -142,7 +167,7 @@ docs                   架构、数据库、API、扩展和合规文档
 
 - “AI 获客”使用独立 Campaign/Candidate 候选池，Mock 模式与 Brave Search 模式均复用证据化五维评分、产品匹配、去重和人工导入 CRM。候选不会自动进入正式企业表。
 - `directory`、`custom` Discovery Provider 仍仅保留扩展入口；未配置正式来源时会明确失败，不伪造外部搜索结果。
-- 邮件发送、企业搜索、网站采集和外部 CRM 同步仅定义接口，适配器会明确报“尚未启用”。
+- 邮件外联支持 Mock 与 SMTP/IMAP Provider；默认 Mock，真实 Provider 需要显式配置 Secret 且始终受人工审批、禁止联系、发送限额和幂等保护。外部 CRM 同步仍未启用。
 - 不实现个人联系方式爬取、验证码绕过、LinkedIn/微信自动群发或购买邮箱名单。
 - MVP 为单工作空间用户登录，已有工作空间字段隔离；完整邀请、RBAC、SaaS 计费留待后续。
 - 生产需要更换 JWT 密钥、管理员密码，配置 HTTPS、备份、速率限制和可观测性告警。

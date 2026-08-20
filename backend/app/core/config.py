@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     website_max_retries: int = 2
     website_max_redirects: int = 5
     website_user_agent: str = "AI Sales Research Bot/1.0 (public company website research; no outreach)"
+    outreach_provider: str = "mock"
+    outreach_daily_limit: int = 10
+    outreach_hourly_limit: int = 3
+    outreach_company_24h_limit: int = 1
+    outreach_unsubscribe_cn: str = "如不希望收到后续邮件，回复“退订”即可。"
+    outreach_unsubscribe_en: str = "If you'd prefer not to hear from me again, just reply ‘unsubscribe’."
     frontend_origin: str = "http://localhost:5173"
     max_upload_mb: int = 5
     model_config = SettingsConfigDict(env_file=("../.env.runtime", "../.env", ".env.runtime", ".env"), extra="ignore")

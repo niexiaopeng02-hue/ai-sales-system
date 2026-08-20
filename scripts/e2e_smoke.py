@@ -62,7 +62,25 @@ def compose(
     )
 
 
-def run_flow(base_url: str, test_run_id: str):
+def force_day3_due(project: str, sequence_id: str, message_id: str, env: dict[str, str]):
+    code = (
+        "from datetime import datetime,timedelta,timezone;"
+        "from app.db.session import SessionLocal;"
+        "from app.db.models import FollowUpSequence,OutreachMessage;"
+        "from app.services.outreach.service import prepare_due_followups;"
+        "db=SessionLocal();"
+        f"s=db.get(FollowUpSequence,'{sequence_id}');m=db.get(OutreachMessage,'{message_id}');"
+        "m.sent_at=datetime.now(timezone.utc)-timedelta(days=4);"
+        "s.next_follow_up_at=datetime.now(timezone.utc)-timedelta(seconds=1);"
+        "db.commit();"
+        "created=prepare_due_followups(db);"
+        "assert len(created)==1,created;"
+        "db.close()"
+    )
+    compose(project, "exec", "-T", "backend-e2e", "python", "-c", code, env=env)
+
+
+def run_flow(base_url: str, test_run_id: str, project: str, env: dict[str, str]):
     with httpx.Client(base_url=base_url, timeout=20) as client:
         health = require(client.get("/health"))
         token = require(
@@ -150,7 +168,7 @@ def run_flow(base_url: str, test_run_id: str):
             ),
             201,
         )
-        require(
+        knowledge_offer = require(
             client.post(
                 "/offers",
                 json={
@@ -187,11 +205,97 @@ def run_flow(base_url: str, test_run_id: str):
         )
         discovery_done = wait_job(client, discovery_job["id"])
         candidates = require(client.get("/lead-discovery/candidates?page_size=100"))["items"]
-        qualified = next(item for item in candidates if item["status"] == "qualified")
+        qualified = max((item for item in candidates if item["status"] == "qualified"),
+                        key=lambda item: item["overall_score"])
+        if qualified["overall_score"] < 80:
+            raise RuntimeError("隔离 E2E 未生成 High Lead")
         imported_candidate = require(
             client.post(f"/lead-discovery/candidates/{qualified['id']}/import"),
             201,
         )
+        outreach_company_id = imported_candidate["company_id"]
+        outreach_email = f"sales-{test_run_id[:10]}@e2e-example.com"
+        require(client.post("/contact-points", json={
+            "company_id": outreach_company_id, "type": "email", "value": outreach_email,
+            "is_public_business": True, "source_url": "https://e2e.invalid/contact",
+            "verification_status": "verified", "consent_status": "unknown",
+        }), 201)
+        account = require(client.post("/outreach/email-accounts", json={
+            "name": f"E2E Mock Mail-{test_run_id}", "email_address": "sender@e2e-example.com",
+            "display_name": "E2E Sender", "smtp_host": "smtp.e2e.invalid", "smtp_port": 587,
+            "smtp_username": "sender@e2e-example.com", "smtp_password_env_key": "E2E_SMTP_PASSWORD",
+            "smtp_use_tls": True, "imap_host": "imap.e2e.invalid", "imap_port": 993,
+            "imap_username": "sender@e2e-example.com", "imap_password_env_key": "E2E_IMAP_PASSWORD",
+            "imap_use_ssl": True, "is_active": True,
+        }), 201)
+        outreach_campaign = require(client.post("/outreach/campaigns", json={
+            "name": f"E2E Outreach-{test_run_id}", "status": "active",
+            "product_id": knowledge_offer["id"], "min_lead_score": 80,
+            "allowed_industries": [], "daily_send_limit": 10, "followup_enabled": True,
+            "followup_days": [0, 3, 7, 14], "auto_approve_followups": False,
+            "sender_account_id": account["id"],
+        }), 201)
+        enrollment = require(client.post(
+            f"/outreach/campaigns/{outreach_campaign['id']}/enroll",
+            json={"company_id": outreach_company_id, "recipient_email": outreach_email,
+                  "manual_override": False},
+        ), 201)
+        initial_draft = enrollment["draft"]
+        require(client.post(f"/sales-drafts/{initial_draft['id']}/decision",
+                            json={"decision": "approved"}))
+        initial_send = require(client.post(f"/outreach/drafts/{initial_draft['id']}/send",
+            json={"idempotency_key": f"e2e-send-0-{test_run_id}"}))
+        initial_message = initial_send["message"]
+        duplicate_send = require(client.post(f"/outreach/drafts/{initial_draft['id']}/send",
+            json={"idempotency_key": f"e2e-send-0-retry-{test_run_id}"}))
+        if duplicate_send["created"] or duplicate_send["message"]["id"] != initial_message["id"]:
+            raise RuntimeError("Mock 邮件发送幂等检查失败")
+
+        force_day3_due(project, enrollment["sequence"]["id"], initial_message["id"], env)
+        approval_queue = require(client.get("/outreach/approval-queue"))
+        followup_draft = next(row for row in approval_queue
+                              if row["follow_up_sequence_id"] == enrollment["sequence"]["id"]
+                              and row["follow_up_step"] == 1)
+        require(client.post(f"/sales-drafts/{followup_draft['id']}/decision",
+                            json={"decision": "approved"}))
+        followup_send = require(client.post(f"/outreach/drafts/{followup_draft['id']}/send",
+            json={"idempotency_key": f"e2e-send-day3-{test_run_id}"}))
+        require(client.post("/outreach/mock-inbound", json={
+            "outbound_message_id": followup_send["message"]["id"], "sender_email": outreach_email,
+            "subject": "Re: 想进一步了解", "body": "有兴趣，请发一份演示安排。",
+        }), 201)
+        timeline = require(client.get(f"/outreach/companies/{outreach_company_id}/timeline"))
+        if timeline["contact_status"] != "interested" or timeline["sequences"][0]["status"] != "stopped":
+            raise RuntimeError("Interested 回复未停止 Follow-up")
+
+        second_email = f"unsubscribe-{test_run_id[:10]}@e2e-example.com"
+        second_company = require(client.post("/companies", json={
+            "name": f"E2E退订企业-{test_run_id}", "industry": "设备制造", "region": "华东",
+            "website": "https://unsubscribe.e2e.invalid", "description": "E2E unsubscribe scenario",
+            "crm_status": "prospect",
+        }), 201)
+        require(client.post("/contact-points", json={
+            "company_id": second_company["id"], "type": "email", "value": second_email,
+            "is_public_business": True, "source_url": "https://unsubscribe.e2e.invalid/contact",
+            "verification_status": "verified", "consent_status": "unknown",
+        }), 201)
+        second_enrollment = require(client.post(
+            f"/outreach/campaigns/{outreach_campaign['id']}/enroll",
+            json={"company_id": second_company["id"], "recipient_email": second_email,
+                  "manual_override": True},
+        ), 201)
+        require(client.post(f"/sales-drafts/{second_enrollment['draft']['id']}/decision",
+                            json={"decision": "approved"}))
+        second_send = require(client.post(
+            f"/outreach/drafts/{second_enrollment['draft']['id']}/send",
+            json={"idempotency_key": f"e2e-send-unsub-{test_run_id}"}))
+        require(client.post("/outreach/mock-inbound", json={
+            "outbound_message_id": second_send["message"]["id"], "sender_email": second_email,
+            "subject": "退订", "body": "请退订，不要再联系。",
+        }), 201)
+        second_timeline = require(client.get(f"/outreach/companies/{second_company['id']}/timeline"))
+        if second_timeline["contact_status"] != "unsubscribed" or second_timeline["sequences"][0]["status"] != "stopped":
+            raise RuntimeError("退订未停止 Follow-up")
         return {
             "test_run_id": test_run_id,
             "health": health["status"],
@@ -203,6 +307,11 @@ def run_flow(base_url: str, test_run_id: str):
             "lead_discovery": discovery_done["output_json"],
             "candidate_count": len(candidates),
             "candidate_imported": imported_candidate["candidate"]["status"],
+            "outreach_high_score": qualified["overall_score"],
+            "outbound_idempotent": not duplicate_send["created"],
+            "day3_followup_sent": followup_send["message"]["status"],
+            "reply_status": timeline["contact_status"],
+            "unsubscribe_status": second_timeline["contact_status"],
         }
 
 
@@ -226,7 +335,7 @@ def main():
             env=env,
         )
         started = True
-        result = run_flow(f"http://127.0.0.1:{port}", test_run_id)
+        result = run_flow(f"http://127.0.0.1:{port}", test_run_id, project, env)
     finally:
         try:
             compose(project, "down", "--remove-orphans", env=env, check=False)

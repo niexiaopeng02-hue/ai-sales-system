@@ -1,0 +1,12 @@
+textarea{font:inherit;border:1px solid #ced5df;border-radius:8px;padding:10px 12px;background:#fff;color:#172033;min-width:0;min-height:110px;resize:vertical}
+.panel dd{min-width:0;overflow-wrap:anywhere}
+.outreach-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.outreach-form textarea{grid-column:1/-1}
+.outreach-tabs{overflow:auto}
+.approval-item{border:1px solid var(--line);border-radius:9px;padding:16px}
+.approval-item form{display:grid;gap:10px}
+.timeline{display:grid;gap:10px}
+.timeline article{border-left:3px solid #b7c8ef;padding:10px 14px;background:#f8faff;border-radius:6px}
+.timeline article b{margin-left:8px}
+.timeline article p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+@media(max-width:760px){.outreach-form{grid-template-columns:1fr}.outreach-form textarea{grid-column:auto}}

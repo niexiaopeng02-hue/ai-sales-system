@@ -55,6 +55,7 @@ class SearchDiscoveryProvider(LeadDiscoveryProvider):
 
     async def discover(self, campaign: dict, limit: int) -> list[dict]:
         rows, seen = [], set()
+        self.last_search_result_count = 0
         client = self.client or httpx.AsyncClient(timeout=settings.website_fetch_timeout)
         try:
             await asyncio.to_thread(assert_public_url, settings.search_api_endpoint)
@@ -63,7 +64,9 @@ class SearchDiscoveryProvider(LeadDiscoveryProvider):
                     headers={"Accept": "application/json", "X-Subscription-Token": settings.search_api_key},
                     params={"q": query, "count": min(20, limit), "country": "CN"})
                 response.raise_for_status()
-                for result in response.json().get("web", {}).get("results", []):
+                results = response.json().get("web", {}).get("results", [])
+                self.last_search_result_count += len(results)
+                for result in results:
                     raw_url, title = result.get("url") or "", result.get("title") or ""
                     if not is_official_site_result(raw_url, title):
                         continue

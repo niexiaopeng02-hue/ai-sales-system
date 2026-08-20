@@ -51,6 +51,10 @@ def test_mock_pipeline_candidate_states_and_safe_import(client, auth):
     assert output["found_count"] == 10 and output["qualified_count"] == 7
     assert output["duplicate_count"] == 1 and output["error_count"] == 1
     assert output["researched_count"] == 8 and output["search_queries"] == ["mock campaign"]
+    assert output["search_result_count"] == 10 and output["official_site_count"] == 10
+    assert output["identity_confirmed_count"] == 8 and output["research_success_count"] == 8
+    assert output["high_score_count"] == 4 and output["official_site_rate"] == 1
+    assert output["research_success_rate"] > 0 and output["qualification_rate"] > 0
     assert client.get(f"/jobs/{queued.json()['id']}", headers=auth).json()["status"] == "completed"
 
     candidates = client.get("/lead-discovery/candidates?page_size=100", headers=auth).json()["items"]
@@ -62,6 +66,10 @@ def test_mock_pipeline_candidate_states_and_safe_import(client, auth):
     assert client.post(f"/lead-discovery/candidates/{duplicate['id']}/import", headers=auth).status_code == 409
 
     qualified = next(x for x in candidates if x["status"] == "qualified")
+    quality = client.patch(f"/lead-discovery/candidates/{qualified['id']}/quality", headers=auth,
+        json={"manual_quality": "good", "manual_quality_note": "官网主体与目标行业一致"})
+    assert quality.status_code == 200 and quality.json()["manual_quality"] == "good"
+    assert quality.json()["overall_score"] == qualified["overall_score"]
     detail = client.get(f"/lead-discovery/candidates/{qualified['id']}", headers=auth).json()
     assert detail["score_details"]["industry_score"]["evidence"]
     rescored = client.post(f"/lead-discovery/candidates/{qualified['id']}/re-score", headers=auth)

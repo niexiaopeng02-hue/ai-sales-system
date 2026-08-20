@@ -57,13 +57,19 @@ async def _execute_campaign_run(db, campaign, force_refresh=False) -> dict:
                            settings.lead_discovery_daily_limit, settings.lead_discovery_max_candidates))
     queries = build_search_queries(as_dict(campaign)) if campaign.source_mode != "mock" else ["mock campaign"]
     counts = {"found_count": 0, "search_result_count": 0, "valid_website_count": 0,
+              "official_site_count": 0, "identity_confirmed_count": 0,
+              "research_success_count": 0, "high_score_count": 0,
               "new_candidate_count": 0, "researched_count": 0, "qualified_count": 0,
               "duplicate_count": 0, "error_count": 0, "search_queries": queries,
+              "official_site_rate": 0, "research_success_rate": 0,
+              "qualification_rate": 0, "high_score_rate": 0,
               "limit_reached": run_limit == 0}
     if run_limit == 0:
         return counts
     discovered = await provider.discover(as_dict(campaign), run_limit)
-    counts["search_result_count"] = len(discovered); counts["valid_website_count"] = len(discovered)
+    counts["search_result_count"] = getattr(provider, "last_search_result_count", len(discovered))
+    counts["valid_website_count"] = len(discovered); counts["official_site_count"] = len(discovered)
+    research_attempted = 0
     for row in discovered:
         if counts["new_candidate_count"] >= run_limit:
             counts["limit_reached"] = True; break
@@ -88,17 +94,28 @@ async def _execute_campaign_run(db, campaign, force_refresh=False) -> dict:
             candidate.status = "duplicate"; candidate.qualification_status = "duplicate"
             candidate.duplicate_company_id = duplicate_id; candidate.duplicate_reason = reason
             counts["duplicate_count"] += 1; continue
+        if research_attempted >= campaign.max_research_candidates:
+            continue
         try:
+            research_attempted += 1
             await qualify_candidate_async(db, candidate, campaign, row.get("profile"), force_refresh)
             if candidate.research_status == "completed":
-                counts["researched_count"] += 1
+                counts["researched_count"] += 1; counts["research_success_count"] += 1
+            if (candidate.identity_confidence or 0) >= 0.6:
+                counts["identity_confirmed_count"] += 1
             if candidate.status == "qualified":
                 counts["qualified_count"] += 1
+            if (candidate.overall_score or 0) >= 80:
+                counts["high_score_count"] += 1
         except Exception as exc:
             candidate.status = "error"; candidate.research_status = "error"; candidate.qualification_status = "error"
             candidate.error_type = getattr(exc, "error_type", exc.__class__.__name__)
             candidate.error_message = str(exc)[:2000]; candidate.risk_reason = candidate.error_message
             counts["error_count"] += 1
+    counts["official_site_rate"] = round(counts["official_site_count"] / counts["search_result_count"], 4) if counts["search_result_count"] else 0
+    counts["research_success_rate"] = round(counts["research_success_count"] / research_attempted, 4) if research_attempted else 0
+    counts["qualification_rate"] = round(counts["qualified_count"] / counts["research_success_count"], 4) if counts["research_success_count"] else 0
+    counts["high_score_rate"] = round(counts["high_score_count"] / counts["research_success_count"], 4) if counts["research_success_count"] else 0
     campaign.status = "active"; campaign.last_run_at = datetime.now(timezone.utc)
     db.flush()
     return counts

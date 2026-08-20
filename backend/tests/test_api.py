@@ -48,7 +48,7 @@ def test_mock_analysis_and_draft_job(client, auth):
     draft_job=client.post("/sales-drafts/generate",headers=auth,json={"company_id":company["id"],"offer_id":offer["id"],"channel":"email"}); run_job(draft_job.json()["id"])
     drafts=client.get("/sales-drafts",headers=auth).json(); assert "AI 草稿" in drafts[0]["content"]
     decision=client.post(f"/sales-drafts/{drafts[0]['id']}/decision",headers=auth,json={"decision":"approved"}); assert decision.json()["status"]=="approved"
-    assert client.post(f"/sales-drafts/{drafts[0]['id']}/send",headers=auth).status_code==501
+    assert client.post(f"/sales-drafts/{drafts[0]['id']}/send",headers=auth,json={"idempotency_key":"not-outreach"}).status_code==409
 
 def test_suppression_policy_and_explicit_removal(client, auth):
     company=create_company(client,auth)

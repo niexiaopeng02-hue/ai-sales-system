@@ -75,6 +75,7 @@ class LeadDiscoveryCampaignIn(BaseModel):
     source_mode: Literal["mock", "search", "directory", "custom"] = "mock"
     max_search_queries: int = Field(default=5, ge=1, le=20)
     max_candidates: int = Field(default=30, ge=1, le=100)
+    max_research_candidates: int = Field(default=20, ge=1, le=30)
     max_research_pages: int = Field(default=10, ge=1, le=12)
     schedule_enabled: bool = False
     schedule_frequency: Literal["manual", "daily", "weekly"] = "manual"
@@ -100,6 +101,7 @@ class LeadDiscoveryCampaignPatch(BaseModel):
     source_mode: Literal["mock", "search", "directory", "custom"] | None = None
     max_search_queries: int | None = Field(default=None, ge=1, le=20)
     max_candidates: int | None = Field(default=None, ge=1, le=100)
+    max_research_candidates: int | None = Field(default=None, ge=1, le=30)
     max_research_pages: int | None = Field(default=None, ge=1, le=12)
     schedule_enabled: bool | None = None
     schedule_frequency: Literal["manual", "daily", "weekly"] | None = None
@@ -124,6 +126,79 @@ def _validate_discovery_schedule(enabled, frequency, time_value, weekday):
 
 class LeadCandidateBulkImport(BaseModel):
     candidate_ids: list[str] = Field(min_length=1, max_length=100)
+
+class LeadCandidateQualityIn(BaseModel):
+    manual_quality: Literal["excellent", "good", "average", "poor", "incorrect"]
+    manual_quality_note: str | None = Field(default=None, max_length=2000)
+
+class EmailAccountIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    email_address: EmailStr
+    display_name: str | None = Field(default=None, max_length=200)
+    smtp_host: str = Field(min_length=1, max_length=300)
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = Field(min_length=1, max_length=320)
+    smtp_password_env_key: str = Field(pattern=r"^[A-Z][A-Z0-9_]{2,199}$")
+    smtp_use_tls: bool = True
+    imap_host: str = Field(min_length=1, max_length=300)
+    imap_port: int = Field(default=993, ge=1, le=65535)
+    imap_username: str = Field(min_length=1, max_length=320)
+    imap_password_env_key: str = Field(pattern=r"^[A-Z][A-Z0-9_]{2,199}$")
+    imap_use_ssl: bool = True
+    is_active: bool = True
+
+class OutreachCampaignIn(BaseModel):
+    name: str = Field(min_length=1, max_length=250)
+    status: Literal["draft", "active", "paused", "completed"] = "draft"
+    product_id: str
+    min_lead_score: int = Field(default=80, ge=0, le=100)
+    allowed_industries: list[str] = []
+    daily_send_limit: int = Field(default=10, ge=1, le=10)
+    followup_enabled: bool = True
+    followup_days: list[int] = [0, 3, 7, 14]
+    auto_approve_followups: bool = False
+    sender_account_id: str
+
+    @model_validator(mode="after")
+    def valid_followups(self):
+        if not self.followup_days or self.followup_days[0] != 0 or self.followup_days != sorted(set(self.followup_days)):
+            raise ValueError("followup_days 必须从 0 开始且严格递增")
+        if len(self.followup_days) > 4 or any(day < 0 or day > 60 for day in self.followup_days):
+            raise ValueError("最多配置 4 个且不超过 60 天的跟进节点")
+        if self.auto_approve_followups:
+            raise ValueError("当前版本不允许开启自动批准跟进")
+        return self
+
+class OutreachCampaignPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=250)
+    status: Literal["draft", "active", "paused", "completed"] | None = None
+    min_lead_score: int | None = Field(default=None, ge=0, le=100)
+    allowed_industries: list[str] | None = None
+    daily_send_limit: int | None = Field(default=None, ge=1, le=10)
+    followup_enabled: bool | None = None
+    followup_days: list[int] | None = None
+    auto_approve_followups: Literal[False] | None = None
+
+class OutreachEnrollIn(BaseModel):
+    company_id: str
+    recipient_email: EmailStr
+    manual_override: bool = False
+
+class OutreachSendIn(BaseModel):
+    idempotency_key: str = Field(min_length=8, max_length=200)
+
+class MockInboundIn(BaseModel):
+    outbound_message_id: str
+    sender_email: EmailStr
+    subject: str = Field(min_length=1, max_length=500)
+    body: str = Field(min_length=1, max_length=10000)
+
+class ReplyIntentOutput(BaseModel):
+    intent: Literal["interested", "pricing", "technical_question", "need_more_info", "later", "not_interested", "wrong_contact", "unsubscribe", "auto_reply", "unknown", "bounce"]
+    confidence: float = Field(ge=0, le=1)
+    summary: str
+    recommended_next_action: str
+    needs_human: bool = False
 
 class AnalysisRequest(BaseModel):
     company_id: str; idempotency_key: str | None = None
@@ -170,6 +245,10 @@ class AnalysisOutput(BaseModel):
 class SalesContentOutput(BaseModel):
     subject: str | None = Field(default=None, max_length=200)
     content: str = Field(min_length=1, max_length=5000)
+    opening: str | None = None
+    pain_point: str | None = None
+    solution: str | None = None
+    cta: str | None = None
 
 class Page(BaseModel):
     items: list[dict]; total: int; page: int; page_size: int
