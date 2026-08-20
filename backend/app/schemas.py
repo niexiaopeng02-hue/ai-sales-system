@@ -62,6 +62,33 @@ class CampaignIn(BaseModel):
 class CampaignLeadIn(BaseModel):
     company_id: str; contact_point_id: str | None = None; priority: int = Field(default=0, ge=0, le=100)
 
+class LeadDiscoveryCampaignIn(BaseModel):
+    name: str = Field(min_length=1, max_length=250)
+    status: Literal["draft", "active", "paused", "completed"] = "draft"
+    target_market: str | None = None
+    target_industries: list[str] = []
+    target_regions: list[str] = []
+    keywords: list[str] = []
+    excluded_keywords: list[str] = []
+    min_score: int = Field(default=65, ge=0, le=100)
+    daily_limit: int = Field(default=20, ge=1, le=100)
+    source_mode: Literal["mock", "search", "directory", "custom"] = "mock"
+
+class LeadDiscoveryCampaignPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=250)
+    status: Literal["draft", "active", "paused", "completed"] | None = None
+    target_market: str | None = None
+    target_industries: list[str] | None = None
+    target_regions: list[str] | None = None
+    keywords: list[str] | None = None
+    excluded_keywords: list[str] | None = None
+    min_score: int | None = Field(default=None, ge=0, le=100)
+    daily_limit: int | None = Field(default=None, ge=1, le=100)
+    source_mode: Literal["mock", "search", "directory", "custom"] | None = None
+
+class LeadCandidateBulkImport(BaseModel):
+    candidate_ids: list[str] = Field(min_length=1, max_length=100)
+
 class AnalysisRequest(BaseModel):
     company_id: str; idempotency_key: str | None = None
 

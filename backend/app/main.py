@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from app.api.router import router
+from app.api.lead_discovery import router as lead_discovery_router
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.db.session import engine
@@ -30,3 +31,4 @@ def health():
     return {"status": "ok", "database": "ok", "ai_provider": settings.llm_provider}
 
 app.include_router(router)
+app.include_router(lead_discovery_router)

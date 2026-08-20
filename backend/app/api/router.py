@@ -10,7 +10,8 @@ from app.api.deps import current_user
 from app.core.config import settings
 from app.core.security import create_token, verify_password
 from app.db.models import (AuditLog, Campaign, CampaignLead, Company, CompanyAnalysis, CompanySource,
-    ConsentRecord, Contact, ContactPoint, FollowUpTask, Interaction, Job, Offer, SalesDraft, SuppressionEntry, User, Workspace)
+    ConsentRecord, Contact, ContactPoint, FollowUpTask, Interaction, Job, LeadCandidate, Offer, SalesDraft,
+    SuppressionEntry, User, Workspace)
 from app.db.session import get_db
 from app.schemas import (AnalysisRequest, CampaignIn, CampaignLeadIn, CompanyIn, CompanyPatch, ConsentIn,
     ContactIn, ContactPointIn, DecisionRequest, DraftEdit, DraftRequest, FollowUpIn, FollowUpPatch,
@@ -55,7 +56,18 @@ def dashboard(user: AuthUser, db: Db):
     tasks = db.scalars(select(FollowUpTask).join(Company).where(Company.workspace_id == user.workspace_id, FollowUpTask.status == "pending")).all()
     today_tasks = sum(1 for task in tasks if task.scheduled_at.date() == today)
     crm_rows = db.execute(select(Company.crm_status, func.count()).where(Company.workspace_id == user.workspace_id, Company.archived.is_(False)).group_by(Company.crm_status)).all()
-    return {"company_total": total, "pending_analysis": pending_analysis, "high_score": high_score, "pending_drafts": pending_drafts, "today_follow_ups": today_tasks, "crm_counts": dict(crm_rows)}
+    candidates = db.scalars(select(LeadCandidate).where(LeadCandidate.workspace_id == user.workspace_id)).all()
+    funnel = {
+        "discovered_today": sum(1 for x in candidates if x.created_at.date() == today),
+        "pending_research": sum(1 for x in candidates if x.research_status in {"pending", "running"}),
+        "qualified": sum(1 for x in candidates if x.status == "qualified"),
+        "high_value": sum(1 for x in candidates if (x.overall_score or 0) >= 80),
+        "imported": sum(1 for x in candidates if x.status == "imported"),
+        "researched": sum(1 for x in candidates if x.research_status == "completed"),
+    }
+    return {"company_total": total, "pending_analysis": pending_analysis, "high_score": high_score,
+            "pending_drafts": pending_drafts, "today_follow_ups": today_tasks,
+            "crm_counts": dict(crm_rows), "lead_discovery": funnel}
 
 @router.get("/companies")
 def list_companies(user: AuthUser, db: Db, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), keyword: str | None = None, industry: str | None = None, region: str | None = None, crm_status: str | None = None, min_score: int | None = Query(None, ge=0, le=100)):

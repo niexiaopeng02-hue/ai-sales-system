@@ -31,7 +31,7 @@ def require(response: httpx.Response, expected: int = 200):
 def wait_job(client: httpx.Client, job_id: str):
     for _ in range(45):
         job = require(client.get(f"/jobs/{job_id}"))
-        if job["status"] == "succeeded":
+        if job["status"] in {"succeeded", "completed"}:
             return job
         if job["status"] == "failed":
             raise RuntimeError(job["error_message"])
@@ -150,6 +150,48 @@ def run_flow(base_url: str, test_run_id: str):
             ),
             201,
         )
+        require(
+            client.post(
+                "/offers",
+                json={
+                    "name": "设备制造企业AI知识库",
+                    "target_industry": "设备制造",
+                    "description": "E2E 隔离产品",
+                    "pain_points_json": ["资料复杂"],
+                    "selling_points_json": ["来源可追溯"],
+                    "status": "active",
+                },
+            ),
+            201,
+        )
+        discovery_campaign = require(
+            client.post(
+                "/lead-discovery/campaigns",
+                json={
+                    "name": "机械自动化设备企业 E2E",
+                    "target_market": "设备制造",
+                    "target_industries": ["包装机械", "自动化设备"],
+                    "target_regions": ["华东"],
+                    "keywords": ["产品中心"],
+                    "excluded_keywords": [],
+                    "min_score": 65,
+                    "daily_limit": 10,
+                    "source_mode": "mock",
+                },
+            ),
+            201,
+        )
+        discovery_job = require(
+            client.post(f"/lead-discovery/campaigns/{discovery_campaign['id']}/run"),
+            202,
+        )
+        discovery_done = wait_job(client, discovery_job["id"])
+        candidates = require(client.get("/lead-discovery/candidates?page_size=100"))["items"]
+        qualified = next(item for item in candidates if item["status"] == "qualified")
+        imported_candidate = require(
+            client.post(f"/lead-discovery/candidates/{qualified['id']}/import"),
+            201,
+        )
         return {
             "test_run_id": test_run_id,
             "health": health["status"],
@@ -158,6 +200,9 @@ def run_flow(base_url: str, test_run_id: str):
             "analysis_score": analyses[0]["score"],
             "draft_status": draft["status"],
             "follow_up": follow_up["status"],
+            "lead_discovery": discovery_done["output_json"],
+            "candidate_count": len(candidates),
+            "candidate_imported": imported_candidate["candidate"]["status"],
         }
 
 

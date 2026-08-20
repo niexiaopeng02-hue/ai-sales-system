@@ -2,7 +2,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from app.core.config import settings
 from app.core.security import hash_password
-from app.db.models import Company, CompanyAnalysis, CompanySource, FollowUpTask, Offer, SalesDraft, SuppressionEntry, User, Workspace
+from app.db.models import (Company, CompanyAnalysis, CompanySource, FollowUpTask,
+                           LeadDiscoveryCampaign, Offer, SalesDraft, SuppressionEntry, User, Workspace)
 from app.db.session import SessionLocal
 
 COMPANIES = [
@@ -19,9 +20,37 @@ OFFERS = [
     ("销售线索跟进自动化", "B2B", "结构化管理线索、草稿与跟进任务", ["跟进遗漏", "记录分散"], ["确定性工作流", "全程审计"]),
 ]
 
+DISCOVERY_TEMPLATES = [
+    {
+        "name": "机械自动化设备企业",
+        "target_market": "识别适合购买设备制造企业AI知识库的中国设备制造企业",
+        "target_industries": ["包装机械", "自动化设备", "食品机械", "灌装设备", "贴标设备",
+                              "工业机器人", "非标自动化", "装配自动化", "检测设备", "CNC", "激光设备"],
+        "keywords": ["产品中心", "非标定制", "技术参数", "应用案例", "FAQ"],
+    },
+    {
+        "name": "外贸制造企业",
+        "target_market": "寻找具有出口、OEM、ODM、海外市场或询盘业务的中国制造企业",
+        "target_industries": ["制造业"],
+        "keywords": ["出口", "OEM", "ODM", "海外市场", "询盘"],
+    },
+]
+
+
+def ensure_discovery_templates(db, workspace_id):
+    existing = set(db.scalars(select(LeadDiscoveryCampaign.name).where(
+        LeadDiscoveryCampaign.workspace_id == workspace_id)).all())
+    for template in DISCOVERY_TEMPLATES:
+        if template["name"] not in existing:
+            db.add(LeadDiscoveryCampaign(workspace_id=workspace_id, status="draft", target_regions=[],
+                                         excluded_keywords=[], min_score=65, daily_limit=20,
+                                         source_mode="mock", **template))
+
 def seed():
     with SessionLocal() as db:
-        if db.scalar(select(User).where(User.email == settings.admin_email.lower())): return
+        existing_user = db.scalar(select(User).where(User.email == settings.admin_email.lower()))
+        if existing_user:
+            ensure_discovery_templates(db, existing_user.workspace_id); db.commit(); return
         workspace = Workspace(name=settings.admin_workspace); db.add(workspace); db.flush()
         user = User(workspace_id=workspace.id, email=settings.admin_email.lower(), password_hash=hash_password(settings.admin_password), role="admin"); db.add(user); db.flush()
         offers = []
@@ -37,6 +66,7 @@ def seed():
             db.add(SalesDraft(company_id=company.id, offer_id=offers[idx].id, channel="email", subject=f"与{company.name}交流数字化流程", content="AI 草稿：这是虚构演示内容，发送前请人工审核。", prompt_version="sales-content-v1", model="mock-ai-v1", status="draft" if idx < 2 else "approved", approved_by=user.id if idx == 2 else None))
             db.add(FollowUpTask(company_id=company.id, action_type="call", title="演示跟进任务", description="确认当前业务流程", scheduled_at=datetime.now(timezone.utc)+timedelta(days=idx), status="pending", assigned_to=user.id))
         db.add(SuppressionEntry(workspace_id=workspace.id, contact_type="email", contact_value="blocked@example.invalid", reason="演示：已明确要求停止联系"))
+        ensure_discovery_templates(db, workspace.id)
         db.commit()
 
 if __name__ == "__main__": seed()

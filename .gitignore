@@ -2,6 +2,7 @@
 .env.local
 .env.runtime
 backups/
+data/prospects/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
